@@ -63,6 +63,7 @@ jobs:
         run: cargo integration-test
 
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest, ubuntu-24.04-arm, windows-11-arm]
 
