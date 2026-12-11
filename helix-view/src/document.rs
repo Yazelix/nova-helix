@@ -1308,6 +1308,8 @@ impl Document {
         // Once we have a valid path we check if its readonly status has changed
         self.detect_readonly();
 
+        // Stamp before reading, so a write that lands during the read still looks newer.
+        let mtime = std::fs::metadata(&path).and_then(|metadata| metadata.modified());
         let mut file = std::fs::File::open(&path)?;
         let (rope, ..) = from_reader(&mut file, Some(encoding))?;
 
@@ -1318,7 +1320,7 @@ impl Document {
         self.apply(&transaction, view.id);
         self.append_changes_to_history(view);
         self.reset_modified();
-        self.pickup_last_saved_time();
+        self.last_saved_time = mtime.unwrap_or_else(|_| SystemTime::now());
         self.detect_indent_and_line_ending();
 
         match provider_registry.get_diff_base(&path, trust_full) {

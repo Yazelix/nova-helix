@@ -1625,6 +1625,11 @@ impl Component for EditorView {
             Event::IdleTimeout => self.handle_idle_timeout(&mut cx),
             Event::FocusGained => {
                 helix_event::dispatch(TerminalFocusGained { cx: &mut cx });
+                // An in-flight save would look like an external change; the next gain rechecks.
+                let editor = &mut *context.editor;
+                if editor.config().auto_reload.focus_gained && editor.write_count == 0 {
+                    commands::typed::reload_changed_on_disk(editor);
+                }
                 self.terminal_focused = true;
                 EventResult::Consumed(None)
             }

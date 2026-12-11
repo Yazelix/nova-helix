@@ -1592,19 +1592,8 @@ fn reload(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyh
         return Ok(());
     }
 
-    let scrolloff = cx.editor.config().scrolloff;
-    let trust_full = doc_trust_full(cx.editor);
-    let (view, doc) = current!(cx.editor);
-    doc.reload(view, &cx.editor.diff_providers, trust_full)
-        .map(|_| {
-            view.ensure_cursor_in_view(doc, scrolloff);
-        })?;
-    if let Some(path) = doc.path().map(ToOwned::to_owned) {
-        cx.editor
-            .language_servers
-            .file_event_handler
-            .file_changed(path);
-    }
+    let doc_id = doc!(cx.editor).id();
+    reload_documents(cx.editor, &[doc_id]);
     Ok(())
 }
 
@@ -1613,56 +1602,75 @@ fn reload_all(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
         return Ok(());
     }
 
-    let scrolloff = cx.editor.config().scrolloff;
-    let view_id = view!(cx.editor).id;
+    let doc_ids: Vec<_> = cx.editor.documents().map(|doc| doc.id()).collect();
+    reload_documents(cx.editor, &doc_ids);
+    Ok(())
+}
 
-    let docs_view_ids: Vec<(DocumentId, Vec<ViewId>)> = cx
-        .editor
-        .documents_mut()
-        .map(|doc| {
-            let mut view_ids: Vec<_> = doc.selections().keys().cloned().collect();
+/// Reloads unmodified documents whose files changed on disk since they were last
+/// read or saved, and warns about modified ones instead of touching them.
+pub(crate) fn reload_changed_on_disk(editor: &mut Editor) {
+    let (mut clean, mut dirty) = (Vec::new(), Vec::new());
+    for doc in editor.documents() {
+        let changed = (doc.path().and_then(|path| path.metadata().ok()))
+            .filter(|metadata| metadata.is_file())
+            .and_then(|metadata| metadata.modified().ok())
+            .is_some_and(|mtime| mtime != doc.last_saved_time());
+        if !changed {
+            continue;
+        } else if doc.is_modified() {
+            dirty.push(doc.display_name().into_owned());
+        } else {
+            clean.push(doc.id());
+        }
+    }
+    reload_documents(editor, &clean);
+    if !dirty.is_empty() {
+        let names = dirty.join(", ");
+        editor.set_warning(format!("Changed on disk; unsaved edits kept: {names}"));
+    }
+}
 
-            if view_ids.is_empty() {
-                doc.ensure_view_init(view_id);
-                view_ids.push(view_id);
-            };
+fn reload_documents(editor: &mut Editor, doc_ids: &[DocumentId]) {
+    let scrolloff = editor.config().scrolloff;
+    let view_id = view!(editor).id;
 
-            (doc.id(), view_ids)
-        })
-        .collect();
-
-    for (doc_id, view_ids) in docs_view_ids {
-        let doc = doc_mut!(cx.editor, &doc_id);
+    for &doc_id in doc_ids {
+        let doc = doc_mut!(editor, &doc_id);
+        let mut view_ids: Vec<_> = doc.selections().keys().cloned().collect();
+        if view_ids.is_empty() {
+            doc.ensure_view_init(view_id);
+            view_ids.push(view_id);
+        };
 
         // Every doc is guaranteed to have at least 1 view at this point.
-        let view = view_mut!(cx.editor, view_ids[0]);
+        let view = view_mut!(editor, view_ids[0]);
 
         // Ensure that the view is synced with the document's history.
         view.sync_changes(doc);
 
         // Per-document trust: each doc's workspace may differ.
-        let trust_full = cx
-            .editor
+        let trust_full = editor
             .workspace_trust
             .query(
                 doc.workspace_root(),
                 helix_loader::workspace_trust::TrustQuery::Git,
             )
             .is_trusted();
-        if let Err(error) = doc.reload(view, &cx.editor.diff_providers, trust_full) {
-            cx.editor.set_error(format!("{}", error));
+        if let Err(error) = doc.reload(view, &editor.diff_providers, trust_full) {
+            editor.set_error(format!("{}", error));
             continue;
         }
 
         if let Some(path) = doc.path().map(ToOwned::to_owned) {
-            cx.editor
+            editor
                 .language_servers
                 .file_event_handler
                 .file_changed(path);
         }
 
         for view_id in view_ids {
-            let view = view_mut!(cx.editor, view_id);
+            let view = view_mut!(editor, view_id);
             if view.doc.eq(&doc_id) {
                 // Reloading commits the diff against disk through the first view
                 // only (above). Any other view onto this document is left
@@ -1675,8 +1683,6 @@ fn reload_all(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
             }
         }
     }
-
-    Ok(())
 }
 
 /// Update the [`Document`] if it has been modified.
@@ -4607,19 +4613,6 @@ fn complete_expansion_kind(content: &str, offset: usize) -> Vec<ui::prompt::Comp
 fn current_workspace(cx: &compositor::Context) -> std::path::PathBuf {
     let (_, doc) = current_ref!(cx.editor);
     doc.workspace_root().to_path_buf()
-}
-
-/// Whether the currently focused document's workspace is trusted for git operations (gix
-/// `Trust::Full`).
-fn doc_trust_full(editor: &helix_view::Editor) -> bool {
-    let (_, doc) = current_ref!(editor);
-    editor
-        .workspace_trust
-        .query(
-            doc.workspace_root(),
-            helix_loader::workspace_trust::TrustQuery::Git,
-        )
-        .is_trusted()
 }
 
 fn trust_workspace(

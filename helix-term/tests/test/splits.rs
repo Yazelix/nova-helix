@@ -261,3 +261,87 @@ async fn test_reload_all_with_split_jumplist() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_reload_on_focus_gained() -> anyhow::Result<()> {
+    use helix_core::{diagnostic::Severity, Selection, Transaction};
+    use helix_view::{doc_mut, view_mut};
+    use std::time::{Duration, SystemTime};
+
+    let (old, new) = ("one\ntwo\nthree\n", "zero\none\ntwo\nthree\n");
+    for enabled in [true, false] {
+        // 0 is shown and 1 hidden; 2 has a committed unsaved edit and 3 one still
+        // pending as in insert mode; 4 is only touched on disk.
+        let files = (0..5)
+            .map(|_| tempfile::NamedTempFile::new())
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut config = helpers::test_config();
+        config.editor.auto_reload.focus_gained = enabled;
+        let mut builder = helpers::AppBuilder::new().with_config(config);
+        for file in &files {
+            std::fs::write(file.path(), old)?;
+            builder = builder.with_file(file.path(), None);
+        }
+        let mut app = builder.build()?;
+        let view = app.editor.tree.focus;
+        let editor = &mut app.editor;
+        let ids: Vec<_> = (files.iter())
+            .map(|file| editor.document_id_by_path(&path::canonicalize(file.path())))
+            .collect::<Option<_>>()
+            .unwrap();
+        doc_mut!(editor, &ids[0]).set_selection(view, Selection::point(8));
+        for i in [2, 3] {
+            let doc = doc_mut!(editor, &ids[i]);
+            doc.apply(
+                &Transaction::insert(doc.text(), &Selection::point(0), "x".into()),
+                view,
+            );
+            if i == 2 {
+                doc.append_changes_to_history(view_mut!(editor, view));
+            }
+        }
+        let touched = doc_mut!(editor, &ids[4]).get_current_revision();
+        // An explicit mtime keeps the change visible on coarse-timestamp filesystems.
+        let later = SystemTime::now() + Duration::from_secs(2);
+        for (i, file) in files.iter().enumerate() {
+            std::fs::write(file.path(), if i == 4 { old } else { new })?;
+            std::fs::File::options()
+                .write(true)
+                .open(file.path())?
+                .set_modified(later)?;
+        }
+        helpers::run_events_until_idle(&mut app, [helpers::FOCUS_GAINED]).await;
+
+        let editor = &mut app.editor;
+        let warning = editor
+            .get_status()
+            .map(|(text, sev)| (text.to_string(), *sev));
+        let clean = if enabled { new } else { old };
+        let dirty = format!("x{old}");
+        let rows = [clean, clean, dirty.as_str(), &dirty, old];
+        for (i, want) in rows.into_iter().enumerate() {
+            let doc = doc_mut!(editor, &ids[i]);
+            assert_eq!(doc.text().to_string(), want);
+            assert_eq!(doc.is_modified(), want == dirty);
+            let name = files[i].path().file_name().unwrap().to_string_lossy();
+            let named = warning
+                .as_ref()
+                .is_some_and(|(text, sev)| *sev == Severity::Warning && text.contains(&*name));
+            assert_eq!(named, enabled && want == dirty, "{warning:?}");
+        }
+        let shown = &editor.documents[&ids[0]];
+        let cursor = shown
+            .selection(view)
+            .primary()
+            .cursor(shown.text().slice(..));
+        assert_eq!(
+            cursor,
+            if enabled { 13 } else { 8 },
+            "cursor stays on `three`"
+        );
+        assert_eq!(doc_mut!(editor, &ids[4]).get_current_revision(), touched);
+        // Keys restart the idle timer that the focus run used up.
+        test_key_sequence(&mut app, Some("<esc>:q!<ret>"), None, true).await?;
+    }
+    Ok(())
+}

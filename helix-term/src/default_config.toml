@@ -5,6 +5,9 @@ bufferline = "multiple"
 cursorline = true
 color-modes = true
 
+[editor.auto-reload]
+focus-gained = true
+
 [editor.soft-wrap]
 enable = true
 
