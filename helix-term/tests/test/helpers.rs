@@ -435,10 +435,32 @@ impl AppBuilder {
     }
 }
 
+#[cfg(not(windows))]
+pub const FOCUS_GAINED: Event = Event::FocusIn;
+#[cfg(windows)]
+pub const FOCUS_GAINED: Event = Event::FocusGained;
+
+/// Raw key events for `keys`, to send with [`run_events_until_idle`].
+pub fn key_events(keys: &str) -> anyhow::Result<Vec<Event>> {
+    let keys = parse_macro(keys)?.into_iter();
+    Ok(keys.map(|key| Event::Key(KeyEvent::from(key))).collect())
+}
+
 pub async fn run_event_loop_until_idle(app: &mut Application) {
-    let (_, rx) = tokio::sync::mpsc::unbounded_channel();
+    run_events_until_idle(app, []).await;
+}
+
+/// Feeds raw terminal events, then runs until idle, failing after a deadline.
+pub async fn run_events_until_idle(app: &mut Application, events: impl IntoIterator<Item = Event>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    for event in events {
+        tx.send(Ok(event)).unwrap();
+    }
+    drop(tx);
     let mut rx_stream = UnboundedReceiverStream::new(rx);
-    app.event_loop_until_idle(&mut rx_stream).await;
+    let idle = app.event_loop_until_idle(&mut rx_stream);
+    (tokio::time::timeout(Duration::from_secs(10), idle).await)
+        .expect("event loop did not go idle within 10s");
 }
 
 pub fn assert_file_has_content(file: &mut NamedTempFile, content: &str) -> anyhow::Result<()> {

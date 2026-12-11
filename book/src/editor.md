@@ -10,6 +10,7 @@
 - [`[editor.buffer-picker]` Section](#editorbuffer-picker-section)
 - [`[editor.auto-pairs]` Section](#editorauto-pairs-section)
 - [`[editor.auto-save]` Section](#editorauto-save-section)
+- [`[editor.auto-reload]` Section](#editorauto-reload-section)
 - [`[editor.search]` Section](#editorsearch-section)
 - [`[editor.whitespace]` Section](#editorwhitespace-section)
 - [`[editor.indent-guides]` Section](#editorindent-guides-section)
@@ -319,6 +320,14 @@ Control auto save behavior.
 | `focus-lost` | Enable automatic saving on the focus moving away from Helix. Requires [focus event support](https://github.com/helix-editor/helix/wiki/Terminal-Support) from your terminal | `false` |
 | `after-delay.enable` | Enable automatic saving after `auto-save.after-delay.timeout` milliseconds have passed since last edit. | `false` |
 | `after-delay.timeout` | Time in milliseconds since last edit before auto save timer triggers. | `3000` |
+
+### `[editor.auto-reload]` Section
+
+Control reloading of files changed outside Helix. Whatever these keys say, a plain `:write` refuses to overwrite a buffer's own file when its modification time differs from the one Helix last read or saved, older included; `:write!` overwrites it.
+
+| Key | Description | Default |
+|--|--|---------|
+| `focus-gained` | When Helix regains focus, reload every buffer without unsaved changes whose file's modification time changed on disk, keeping cursors where the text still exists. Buffers with unsaved changes are left alone and named in a warning. Requires [focus event support](https://github.com/helix-editor/helix/wiki/Terminal-Support) from your terminal | `false`; `true` in Nova Helix's embedded default configuration |
 
 ### `[editor.search]` Section
 

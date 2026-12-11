@@ -1031,6 +1031,8 @@ impl Document {
 
         let identifier = self.path().map(|_| self.identifier());
         let language_servers: Vec<_> = self.language_servers.values().cloned().collect();
+        // Any other mtime on its own file, older included, means another version is there.
+        let own_path = self.path.as_ref() == Some(&path);
 
         // mark changes up to now as saved
         let current_rev = self.get_current_revision();
@@ -1058,7 +1060,7 @@ impl Document {
             if !force {
                 if let Ok(metadata) = fs::metadata(&path).await {
                     if let Ok(mtime) = metadata.modified() {
-                        if last_saved_time < mtime {
+                        if last_saved_time < mtime || (own_path && last_saved_time != mtime) {
                             bail!("file modified by an external process, use :w! to overwrite");
                         }
                     }
@@ -1295,6 +1297,7 @@ impl Document {
         view: &mut View,
         provider_registry: &DiffProviderRegistry,
         trust_full: bool,
+        regular_only: bool,
     ) -> Result<(), Error> {
         let encoding = self.encoding;
         let path = match self.path() {
@@ -1308,7 +1311,19 @@ impl Document {
         // Once we have a valid path we check if its readonly status has changed
         self.detect_readonly();
 
-        let mut file = std::fs::File::open(&path)?;
+        // Without blocking, a FIFO swapped in after the caller's check fails here.
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        if regular_only {
+            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        }
+        let mut file = options.read(true).open(&path)?;
+        let metadata = file.metadata()?;
+        if regular_only && !metadata.is_file() {
+            bail!("{} is not a regular file", self.display_name());
+        }
+        // Stamp before reading, so a write that lands during the read still looks changed.
+        let mtime = metadata.modified()?;
         let (rope, ..) = from_reader(&mut file, Some(encoding))?;
 
         // Calculate the difference between the buffer and source text, and apply it.
@@ -1318,7 +1333,7 @@ impl Document {
         self.apply(&transaction, view.id);
         self.append_changes_to_history(view);
         self.reset_modified();
-        self.pickup_last_saved_time();
+        self.last_saved_time = mtime;
         self.detect_indent_and_line_ending();
 
         match provider_registry.get_diff_base(&path, trust_full) {

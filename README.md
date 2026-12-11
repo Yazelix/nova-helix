@@ -6,7 +6,8 @@ when its APIs can satisfy the contract.
 
 Nova Helix embeds [a default configuration](helix-term/src/default_config.toml)
 with carbonfox, soft wrapping, a multiple-buffer line, cursorline, colored modes,
-an insert bar cursor and indent guides. User configuration and trusted workspace
+an insert bar cursor, indent guides and reloading of unedited buffers changed on
+disk when Helix regains focus. User configuration and trusted workspace
 configuration override it without rewriting either file; standalone and managed
 launches use the same base. See [configuration](book/src/configuration.md).
 

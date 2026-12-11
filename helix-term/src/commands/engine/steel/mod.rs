@@ -1546,7 +1546,7 @@ fn load_editor_api(engine: &mut Engine, generate_sources: bool) {
                         helix_loader::workspace_trust::TrustQuery::Git,
                     )
                     .is_trusted();
-                x.reload(view, &cx.editor.diff_providers, trust_full)?;
+                x.reload(view, &cx.editor.diff_providers, trust_full, false)?;
 
                 for view_id in view_ids {
                     let view = view_mut!(cx.editor, view_id);

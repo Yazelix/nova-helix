@@ -261,3 +261,103 @@ async fn test_reload_all_with_split_jumplist() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_reload_on_focus_gained() -> anyhow::Result<()> {
+    use helix_core::{diagnostic::Severity, Selection, Transaction};
+    use helix_view::{doc_mut, editor::Action, view_mut};
+    use std::time::{Duration, SystemTime};
+
+    let (old, new) = ("one\ntwo\nthree\n", "zero\none\ntwo\nthree\n");
+    let disk = |i: usize| if i == 4 { old } else { new };
+    let set_file = |path: &std::path::Path, text: &str, mtime| -> std::io::Result<()> {
+        std::fs::write(path, text)?;
+        std::fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(mtime)
+    };
+    for enabled in [true, false] {
+        // 0 is shown and 1 hidden; 2 has a committed unsaved edit and 3, shown in a split, one
+        // pending in Insert mode; 4 is only touched; 5 is replaced by an older-mtime version.
+        let files = (0..6)
+            .map(|_| tempfile::NamedTempFile::new())
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut config = helpers::test_config();
+        config.editor.auto_reload.focus_gained = enabled;
+        let mut builder = helpers::AppBuilder::new().with_config(config);
+        for file in &files {
+            std::fs::write(file.path(), old)?;
+            builder = builder.with_file(file.path(), None);
+        }
+        let mut app = builder.build()?;
+        let view = app.editor.tree.focus;
+        let editor = &mut app.editor;
+        let ids: Vec<_> = (files.iter())
+            .map(|file| editor.document_id_by_path(&path::canonicalize(file.path())))
+            .collect::<Option<_>>()
+            .unwrap();
+        doc_mut!(editor, &ids[0]).set_selection(view, Selection::point(8));
+        let doc = doc_mut!(editor, &ids[2]);
+        let insert = Transaction::insert(doc.text(), &Selection::point(0), "x".into());
+        doc.apply(&insert, view);
+        doc.append_changes_to_history(view_mut!(editor, view));
+        editor.switch(ids[3], Action::VerticalSplit);
+        let revisions: Vec<_> = (ids.iter())
+            .map(|id| doc_mut!(editor, id).get_current_revision())
+            .collect();
+        // Explicit mtimes keep each change visible on coarse-timestamp filesystems.
+        let now = SystemTime::now();
+        let (earlier, later) = (now - Duration::from_secs(60), now + Duration::from_secs(2));
+        for (i, file) in files.iter().enumerate() {
+            set_file(file.path(), disk(i), if i == 5 { earlier } else { later })?;
+        }
+        let events = helpers::key_events("ix")?.into_iter();
+        helpers::run_events_until_idle(&mut app, events.chain([helpers::FOCUS_GAINED])).await;
+
+        let editor = &mut app.editor;
+        let warning = editor
+            .get_status()
+            .map(|(text, sev)| (text.to_string(), *sev));
+        let clean = if enabled { new } else { old };
+        let dirty = format!("x{old}");
+        let rows = [clean, clean, dirty.as_str(), &dirty, old, clean];
+        for (i, want) in rows.into_iter().enumerate() {
+            let (doc, path) = (doc_mut!(editor, &ids[i]), files[i].path());
+            let reloaded = enabled && want != dirty;
+            assert_eq!(doc.text().to_string(), want, "row {i}");
+            assert_eq!(doc.is_modified(), want == dirty, "row {i}");
+            // Only a reload that changed text adds history; dirty rows leave the disk alone.
+            let revised = doc.get_current_revision() != revisions[i];
+            assert_eq!(revised, reloaded && want == new, "row {i}");
+            assert_eq!(std::fs::read_to_string(path)?, disk(i), "row {i}");
+            let stamped = doc.last_saved_time() == path.metadata()?.modified()?;
+            assert_eq!(stamped, reloaded, "row {i}");
+            let name = path.file_name().unwrap().to_string_lossy();
+            let named = warning
+                .as_ref()
+                .is_some_and(|(text, sev)| *sev == Severity::Warning && text.contains(&*name));
+            assert_eq!(named, enabled && want == dirty, "{warning:?}");
+        }
+        let shown = &editor.documents[&ids[0]];
+        let cursor = shown
+            .selection(view)
+            .primary()
+            .cursor(shown.text().slice(..));
+        assert_eq!(
+            cursor,
+            if enabled { 13 } else { 8 },
+            "cursor stays on `three`"
+        );
+
+        // Plain `:w` of 5 keeps the replacement, and a focus gain while that save is in
+        // flight leaves 1 alone.
+        editor.save::<std::path::PathBuf>(ids[5], None, false)?;
+        set_file(files[1].path(), "newer\n", later + Duration::from_secs(2))?;
+        helpers::run_events_until_idle(&mut app, [helpers::FOCUS_GAINED]).await;
+        assert_eq!(std::fs::read_to_string(files[5].path())?, new);
+        assert_eq!(app.editor.documents[&ids[1]].text().to_string(), clean);
+        test_key_sequence(&mut app, Some("<esc>:qa!<ret>"), None, true).await?;
+    }
+    Ok(())
+}
