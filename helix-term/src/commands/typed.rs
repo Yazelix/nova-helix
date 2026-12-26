@@ -2677,6 +2677,86 @@ fn pipe_impl(
     Ok(())
 }
 
+static REVEAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(feature = "integration")]
+pub async fn wait_for_reveal() {
+    drop(REVEAL.lock().await);
+}
+
+fn reveal(cx: &mut compositor::Context, _: Args, event: PromptEvent) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    let terminal = std::env::var_os("EON_TERMINAL").unwrap_or_default();
+    ensure!(!terminal.is_empty(), "Reveal works only inside Eon");
+    let (_, doc) = current_ref!(cx.editor);
+    let path = doc.path().context("No file to reveal")?.to_owned();
+    let guard = REVEAL.try_lock().context("Reveal already running")?;
+    cx.jobs.spawn(async move {
+        let _guard = guard;
+        if let Err(err) = reveal_file(path).await {
+            helix_event::status::report(err).await;
+        }
+        Ok(())
+    });
+    Ok(())
+}
+
+async fn reveal_file(path: PathBuf) -> anyhow::Result<()> {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{timeout, timeout_at, Instant};
+
+    let limit = Duration::from_secs(if cfg!(feature = "integration") { 2 } else { 10 });
+    let deadline = Instant::now() + limit;
+    let file = timeout_at(deadline, tokio::fs::metadata(&path))
+        .await
+        .context("Reveal in Files: file check timed out")?;
+    ensure!(file.is_ok_and(|m| m.is_file()), "No file on disk to reveal");
+    let mut child = tokio::process::Command::new("eon")
+        .args(["files", "reveal", "--"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("Reveal in Files: cannot start eon")?;
+    let stderr = child.stderr.take().unwrap();
+    let mut bytes = Vec::new();
+    let result = timeout_at(deadline, async {
+        let read = async { stderr.take(512).read_to_end(&mut bytes).await };
+        tokio::pin!(read);
+        tokio::select! {
+            _ = &mut read => child.wait().await,
+            status = child.wait() => {
+                // A descendant may still have the write end open.
+                let _ = timeout(Duration::from_millis(200), read).await;
+                status
+            }
+        }
+    })
+    .await;
+    let status = match result {
+        Ok(status) => Some(status?),
+        Err(_) => child.try_wait()?,
+    };
+    let Some(status) = status else {
+        child.kill().await?;
+        bail!("Reveal in Files: eon did not answer");
+    };
+    if !status.success() {
+        let msg = String::from_utf8_lossy(&bytes);
+        let first = msg.trim().lines().next().unwrap_or_default();
+        let line = first.replace(char::is_control, "");
+        let line = line.trim();
+        ensure!(!line.is_empty(), "Reveal in Files: eon {status}");
+        bail!("{line}");
+    }
+    Ok(())
+}
+
 fn run_shell_command(
     cx: &mut compositor::Context,
     args: Args,
@@ -3993,6 +4073,17 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         fun: pipe_to,
         completer: SHELL_COMPLETER,
         signature: SHELL_SIGNATURE,
+    },
+    TypableCommand {
+        name: "reveal-in-files",
+        aliases: &[],
+        doc: "Show the current file in Eon's Files popup",
+        fun: reveal,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
     },
     TypableCommand {
         name: "run-shell-command",

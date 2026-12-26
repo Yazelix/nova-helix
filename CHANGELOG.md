@@ -28,6 +28,7 @@ Usability improvements:
 
 Commands:
 
+* In Eon, press Alt+R in normal mode or run `:reveal-in-files` to show the current file in Files. Your own key bindings take precedence.
 * Add `--listen PATH` on Unix to open files in a running editor through a private, bounded JSON socket, with or without Steel.
 * Add `--config-dir <path>` to override the Helix configuration directory independently of `--config`.
 * Provide Steel actions that open files or a directory picker in the current Helix instance while setting its managed workspace.

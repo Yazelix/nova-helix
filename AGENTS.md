@@ -13,6 +13,7 @@ Only Nova Helix-specific guidance belongs here.
 - Prefer Steel plugins for editor behavior and Rust only for capabilities that
   Steel cannot provide.
 - Keep standalone Helix usable without Yazelix.
+- `:reveal-in-files` uses Rust because Eon builds Helix without Steel. Outside Eon it only shows a status message.
 - Do not put Zellij, Yazi, or main Yazelix runtime policy in this repository.
 
 ## Verification

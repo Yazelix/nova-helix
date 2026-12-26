@@ -16,3 +16,6 @@ insert = "bar"
 
 [editor.indent-guides]
 render = true
+
+[keys.normal]
+A-r = ":reveal-in-files"

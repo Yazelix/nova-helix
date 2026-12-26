@@ -8,6 +8,112 @@ mod reverse_selection_contents;
 mod rotate_selection_contents;
 mod write;
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn reveal_in_files() -> anyhow::Result<()> {
+    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
+    use tokio::time::timeout;
+
+    const EON: &str = r#"#!/bin/sh
+[ -f pid ] && read -r pid < pid && kill -0 "$pid" 2>/dev/null && exit 3
+echo $$ > pid
+printf '%s\0' "$@" >> args
+if [ -f step ]; then
+    read -r step < step
+    case "$step" in
+        1) sleep 3 & ;;
+        2) exec sleep 30 ;;
+        4) printf '\001 \002\n' >&2; exit 4 ;;
+    esac
+    echo '{"ok":true}'
+    exit 0
+fi
+i=0
+while [ ! -f release ]; do i=$((i+1)); [ "$i" -lt 500 ] || exit 2; sleep 0.02; done
+echo 'reveal failed' >&2
+exit 1
+"#;
+    let Some(home) = env::var_os("HELIX_REVEAL_TEST") else {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().canonicalize()?;
+        let exe = home.join("eon");
+        fs::write(&exe, EON)?;
+        fs::set_permissions(exe, fs::Permissions::from_mode(0o700))?;
+        let mut child = Command::new(env::current_exe()?);
+        let path = env::var_os("PATH").unwrap();
+        let paths = std::iter::once(home.clone()).chain(env::split_paths(&path));
+        child
+            .arg("commands::reveal_in_files")
+            .current_dir(&home)
+            .env_clear()
+            .env("HELIX_REVEAL_TEST", &home)
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &home)
+            .env("PATH", env::join_paths(paths)?);
+        assert!(child.status()?.success());
+        assert!(child.env("EON_TERMINAL", "test").status()?.success());
+        return Ok(());
+    };
+    assert_eq!(env::current_dir()?.as_os_str(), home);
+    assert_eq!(fs::read_to_string("eon")?, EON);
+    let path = env::current_dir()?.join("-a '\"$(é)\n");
+    fs::write(&path, "")?;
+    let mut config = Config::default();
+    config.editor.shell = vec!["/nonexistent".into()];
+    config.editor.idle_timeout = Duration::from_millis(50);
+    let mut app = AppBuilder::new()
+        .with_config(config)
+        .with_file(&path, None)
+        .build()?;
+    let layers = app.layer_count();
+    run_events_until_idle(&mut app, key_events("ix<esc><A-r>")?).await;
+    if env::var_os("EON_TERMINAL").is_none() {
+        assert!(app.editor.get_status().unwrap().0.contains("inside Eon"));
+        assert!(!std::path::Path::new("args").exists());
+        return Ok(());
+    }
+    let record = format!("files\0reveal\0--\0{}\0", path.display());
+    let wait_for_args = |count| {
+        let expected = record.repeat(count);
+        timeout(Duration::from_secs(10), async move {
+            while fs::read("args").unwrap_or_default() != expected.as_bytes() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+    wait_for_args(1).await?;
+    run_events_until_idle(&mut app, key_events("<A-r>i")?).await;
+    assert_eq!(app.editor.mode(), helix_view::document::Mode::Insert);
+    fs::write("release", "")?;
+    let errors = ["reveal failed", "", "did not answer", "", "exit status: 4"];
+    for (i, error) in errors.into_iter().enumerate() {
+        let finished = async {
+            wait_for_args(i + 1).await?;
+            let limit = Duration::from_secs(if i == 1 { 1 } else { 10 });
+            timeout(limit, helix_term::commands::wait_for_reveal()).await
+        };
+        if i > 0 {
+            fs::write("step", format!("{i}\n"))?;
+            let press = run_events_until_idle(&mut app, key_events("<esc><A-r>")?);
+            let ((), result) = tokio::join!(press, finished);
+            result?;
+        } else {
+            finished.await?;
+        }
+        app.editor.reset_idle_timer();
+        run_event_loop_until_idle(&mut app).await;
+        assert_eq!(fs::read("args")?, record.repeat(i + 1).as_bytes());
+        if error.is_empty() {
+            assert!(app.editor.get_status().is_none());
+            assert_eq!(app.layer_count(), layers);
+            assert_eq!(helix_view::current_ref!(app.editor).1.text(), "x");
+        } else {
+            assert!(app.editor.get_status().unwrap().0.contains(error));
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn search_selection_detect_word_boundaries_at_eof() -> anyhow::Result<()> {
     // <https://github.com/helix-editor/helix/issues/12609>

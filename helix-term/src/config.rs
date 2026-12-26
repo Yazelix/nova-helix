@@ -167,8 +167,15 @@ mod tests {
         }
     }
 
+    fn reveal_keys() -> HashMap<Mode, KeyTrie> {
+        let mut keys = keymap::default();
+        let raw: ConfigRaw = toml::from_str("[keys.normal]\nA-r = ':reveal-in-files'").unwrap();
+        merge_keys(&mut keys, raw.keys.unwrap());
+        keys
+    }
+
     #[test]
-    fn parsing_keymaps_config_file() {
+    fn reveal_in_files_parsing_keymaps_config_file() {
         use crate::keymap;
         use helix_core::hashmap;
         use helix_view::document::Mode;
@@ -182,7 +189,7 @@ mod tests {
             A-F12 = "move_next_word_end"
         "#;
 
-        let mut keys = keymap::default();
+        let mut keys = reveal_keys();
         merge_keys(
             &mut keys,
             hashmap! {
@@ -206,14 +213,19 @@ mod tests {
     }
 
     #[test]
-    fn keys_resolve_to_correct_defaults() {
-        // From serde default
-        let default_keys = Config::load_test("").keys;
-        assert_eq!(default_keys, keymap::default());
-
-        // From the Default trait
-        let default_keys = Config::default().keys;
-        assert_eq!(default_keys, keymap::default());
+    fn reveal_in_files_user_keys_and_shell_win() {
+        let defaults = Config::load_test("").keys;
+        assert_eq!(defaults, Config::default().keys);
+        assert_eq!(defaults, reveal_keys());
+        for binding in ["no_op", ":sh eon-files-reveal: %{file_path_absolute}"] {
+            let keys = format!("[keys.normal]\nA-r = '{binding}'");
+            let user = Config::load_test(&format!("[editor]\nshell = ['custom', '-c']\n{keys}"));
+            let mut expected = keymap::default();
+            let raw: ConfigRaw = toml::from_str(&keys).unwrap();
+            merge_keys(&mut expected, raw.keys.unwrap());
+            assert_eq!(user.keys, expected);
+            assert_eq!(user.editor.shell, ["custom", "-c"]);
+        }
     }
 
     #[test]
@@ -225,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn user_overrides_preserve_unspecified_embedded_defaults() {
+    fn reveal_in_files_user_overrides_preserve_unspecified_embedded_defaults() {
         let embedded = Config::load_test(include_str!("default_config.toml"));
         let user = Config::load_test(
             r#"
@@ -244,7 +256,7 @@ mod tests {
             embedded.editor.soft_wrap.enable
         );
         assert_eq!(user.editor.bufferline, embedded.editor.bufferline);
-        assert_eq!(user.keys, keymap::default());
+        assert_eq!(user.keys, reveal_keys());
     }
 
     #[test]

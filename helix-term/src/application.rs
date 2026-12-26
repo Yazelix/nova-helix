@@ -95,6 +95,11 @@ fn setup_integration_logging() {
 }
 
 impl Application {
+    #[cfg(feature = "integration")]
+    pub fn layer_count(&self) -> usize {
+        self.compositor.layer_count()
+    }
+
     pub fn new(
         args: Args,
         config: Config,
